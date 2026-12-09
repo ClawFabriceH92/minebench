@@ -28,8 +28,8 @@ android {
         applicationId = "com.trucdecomptable.minebench"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.1"
+        versionCode = 5
+        versionName = "1.1.2"
     }
 
     val ks = releaseKeystore()
@@ -87,4 +87,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
+    // org.json réel pour les tests JVM (les stubs Android lèvent « Stub! »).
+    testImplementation("org.json:json:20240303")
 }

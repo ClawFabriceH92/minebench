@@ -52,6 +52,48 @@ data class OpReturnData(
         }
         return sb.toString()
     }
+
+    /**
+     * Texte UTF-8 si les données sont majoritairement imprimables, sinon null.
+     * Un OP_RETURN binaire (empreinte, marqueur de protocole) ne doit pas être
+     * affiché comme une suite de points : mieux vaut dire ce que c'est.
+     */
+    fun decodedText(): String? {
+        val octets = combined()
+        if (octets.isEmpty()) return null
+        val brut = String(octets, Charsets.UTF_8)
+        if (brut.isEmpty()) return null
+        val propres = brut.count { !it.isISOControl() && it != '�' }
+        if (propres.toDouble() / brut.length < 0.85) return null
+        return brut.filter { !it.isISOControl() }
+    }
+
+    /** Ce que contiennent les données, dit en clair. */
+    fun nature(): String {
+        val octets = combined()
+        if (octets.isEmpty()) return "vide"
+        if (decodedText() != null) return "texte"
+        return when (octets.size) {
+            32 -> "32 octets : empreinte (SHA-256 probable)"
+            20 -> "20 octets : hash160 (adresse ou empreinte courte probable)"
+            in 1..8 -> "marqueur court (${octets.size} octet(s))"
+            else -> "données binaires (${octets.size} octets)"
+        }
+    }
+
+    /** Protocole connu d'après le préfixe, ou null. */
+    fun protocole(): String? {
+        val t = decodedText()?.trimStart() ?: return null
+        return when {
+            t.startsWith("omni", ignoreCase = true) -> "Omni Layer"
+            t.startsWith("STM", ignoreCase = true) -> "Stacks"
+            t.startsWith("B:", ignoreCase = true) || t.startsWith("id:", ignoreCase = true) ->
+                "Blockstack"
+            t.startsWith("{") && t.contains("brc-20", ignoreCase = true) -> "jeton BRC-20"
+            t.startsWith("{") && t.contains("\"p\":") -> "inscription JSON"
+            else -> null
+        }
+    }
 }
 
 object OpReturn {

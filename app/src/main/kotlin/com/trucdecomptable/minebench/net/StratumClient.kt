@@ -143,7 +143,9 @@ class StratumClient(
                     val xn2Size = result.optInt(2, 4)
                     if (xn1.isNotEmpty()) listener.onExtranonce(xn1, xn2Size)
                 }
-                error != null -> listener.onLog("pool: $error")
+                error != null -> listener.onLog(
+                    "pool : " + (StratumErrors.lisible(error) ?: error),
+                )
             }
         }
     }

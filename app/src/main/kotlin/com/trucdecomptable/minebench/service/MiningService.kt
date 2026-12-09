@@ -18,6 +18,7 @@ import com.trucdecomptable.minebench.android.AndroidSensors
 import com.trucdecomptable.minebench.core.Format
 import com.trucdecomptable.minebench.core.HashEngine
 import com.trucdecomptable.minebench.core.Miner
+import com.trucdecomptable.minebench.net.StratumErrors
 import com.trucdecomptable.minebench.core.ShareFound
 import com.trucdecomptable.minebench.core.ThermalStatus
 import com.trucdecomptable.minebench.net.JobBuilder
@@ -192,7 +193,10 @@ class MiningService : Service() {
                         MiningState.addLog("share ACCEPTÉE")
                     } else {
                         MiningState.sharesRejected.value += 1
-                        MiningState.addLog("share REFUSÉE ${error ?: ""}")
+                        MiningState.addLog(
+                            "share REFUSÉE : " +
+                                (StratumErrors.lisible(error) ?: "raison non précisée par le pool"),
+                        )
                     }
                 }
 

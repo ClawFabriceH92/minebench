@@ -658,9 +658,18 @@ private fun OpReturnCard(hit: OpReturnHit) {
                 "tx ${hit.txid.take(16)}… · sortie #${hit.voutIndex} · ${hit.data.dataSize()} octets",
                 style = MaterialTheme.typography.titleSmall
             )
-            Text("Texte : ${hit.data.text()}", style = MaterialTheme.typography.bodySmall)
+            val texte = hit.data.decodedText()
+            val protocole = hit.data.protocole()
             Text(
-                "Hex : ${hit.data.hex()}",
+                "Contenu : " + hit.data.nature() + (protocole?.let { " · $it" } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (texte != null) {
+                Text("Texte : $texte", style = MaterialTheme.typography.bodyMedium)
+            }
+            val hex = hit.data.hex()
+            Text(
+                "Hex : " + if (hex.length > 160) hex.take(160) + "…" else hex,
                 style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace
             )
