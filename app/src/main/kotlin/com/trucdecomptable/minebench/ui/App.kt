@@ -507,6 +507,7 @@ fun MiningScreen() {
 @Composable
 fun ExplorerScreen() {
     val scope = rememberCoroutineScope()
+    val defilement = rememberScrollState()
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
@@ -550,8 +551,13 @@ fun ExplorerScreen() {
 
     LaunchedEffect(Unit) { if (latest == null) loadLatest() }
 
+    // Un résultat arrivait sous les dix cartes de blocs : on remonte pour le voir.
+    LaunchedEffect(result) {
+        if (result != null) defilement.animateScrollTo(0)
+    }
+
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+        Modifier.fillMaxSize().verticalScroll(defilement).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Card {
@@ -575,32 +581,6 @@ fun ExplorerScreen() {
                 if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
             }
-        }
-
-        Card {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Derniers blocs", style = MaterialTheme.typography.titleMedium)
-                    OutlinedButton(enabled = !loadingLatest, onClick = { loadLatest() }) {
-                        Text("Rafraîchir")
-                    }
-                }
-                if (loadingLatest) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                if (latestError.isNotEmpty()) {
-                    Text(latestError, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-
-        latest?.forEach { block ->
-            RecentBlockCard(block, onReadOpReturn = {
-                query = block.height.toString()
-                runSearch(query)
-            })
         }
 
         result?.let { res ->
@@ -640,6 +620,33 @@ fun ExplorerScreen() {
                 Text("OP_RETURN trouvés (${res.hits.size})", style = MaterialTheme.typography.titleMedium)
                 res.hits.forEach { hit -> OpReturnCard(hit) }
             }
+        }
+
+
+        Card {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Derniers blocs", style = MaterialTheme.typography.titleMedium)
+                    OutlinedButton(enabled = !loadingLatest, onClick = { loadLatest() }) {
+                        Text("Rafraîchir")
+                    }
+                }
+                if (loadingLatest) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if (latestError.isNotEmpty()) {
+                    Text(latestError, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        latest?.forEach { block ->
+            RecentBlockCard(block, onReadOpReturn = {
+                query = block.height.toString()
+                runSearch(query)
+            })
         }
 
         Text(
