@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.trucdecomptable.minebench.MainActivity
 import com.trucdecomptable.minebench.R
@@ -18,6 +19,7 @@ import com.trucdecomptable.minebench.android.AndroidSensors
 import com.trucdecomptable.minebench.core.Format
 import com.trucdecomptable.minebench.core.HashEngine
 import com.trucdecomptable.minebench.core.Miner
+import com.trucdecomptable.minebench.core.MiningWork
 import com.trucdecomptable.minebench.net.StratumErrors
 import com.trucdecomptable.minebench.core.ShareFound
 import com.trucdecomptable.minebench.core.ThermalStatus
@@ -45,26 +47,23 @@ class MiningService : Service() {
         private const val CHANNEL_ID = "minage"
         private const val NOTIFICATION_ID = 4210
 
+        /**
+         * Configuration remise au service sans passer par les extras d'Intent : le mot de
+         * passe du pool n'apparaît plus dans `dumpsys activity intents`.
+         */
+        @Volatile private var pendingConfig: MiningConfig? = null
+
         fun start(context: Context, config: MiningConfig) {
-            val intent = Intent(context, MiningService::class.java).apply {
-                action = ACTION_START
-                putExtra("host", config.host)
-                putExtra("port", config.port)
-                putExtra("worker", config.worker)
-                putExtra("password", config.password)
-                putExtra("threads", config.threads)
-                putExtra("duty", config.dutyPercent)
-                putExtra("maxTemp", config.maxTempC)
-                putExtra("minBattery", config.minBatteryPercent)
-                putExtra("requireCharging", config.requireCharging)
-                putExtra("kwhPrice", config.kwhPriceEur)
-            }
+            pendingConfig = config
+            val intent = Intent(context, MiningService::class.java).apply { action = ACTION_START }
             ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, MiningService::class.java).apply { action = ACTION_STOP }
-            runCatching { context.startService(intent) }
+            // stopService fonctionne même si le service n'existe plus ; startService lève
+            // une exception depuis Android 8 (avalée par l'ancien runCatching), et le
+            // bouton « Arrêter » ne faisait alors rien.
+            context.stopService(Intent(context, MiningService::class.java))
         }
     }
 
@@ -81,6 +80,10 @@ class MiningService : Service() {
     private var shareDifficulty = 1.0
     private var startedAt = 0L
 
+    /** Dernier job reçu : sert à reconstruire le travail (vardiff, épuisement du nonce). */
+    private var lastJob: StratumJob? = null
+    private var extranonce2Counter = 0L
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -95,20 +98,27 @@ class MiningService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                config = MiningConfig(
-                    host = intent.getStringExtra("host") ?: "solo.ckpool.org",
-                    port = intent.getIntExtra("port", 3333),
-                    worker = intent.getStringExtra("worker") ?: "",
-                    password = intent.getStringExtra("password") ?: "x",
-                    threads = intent.getIntExtra("threads", 2),
-                    dutyPercent = intent.getIntExtra("duty", 50),
-                    maxTempC = intent.getDoubleExtra("maxTemp", 42.0),
-                    minBatteryPercent = intent.getIntExtra("minBattery", 20),
-                    requireCharging = intent.getBooleanExtra("requireCharging", true),
-                    kwhPriceEur = intent.getDoubleExtra("kwhPrice", 0.21)
-                )
+                val cfg = pendingConfig
+                if (cfg == null) {
+                    MiningState.addLog("Refusé : configuration absente (service relancé par le système)")
+                    MiningState.status.value = "configuration absente"
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                // Un START pendant une session ne doit pas changer les seuils de garde-fous
+                // d'une session déjà lancée avec d'autres valeurs.
+                if (MiningState.running.value || session?.isActive == true) {
+                    MiningState.addLog("Démarrage ignoré : une session est déjà en cours")
+                    return START_STICKY
+                }
+                config = cfg
                 startForeground(NOTIFICATION_ID, buildNotification("démarrage…"))
                 startSession()
+            }
+            else -> {
+                // Redémarrage système sans Intent : aucune configuration à reprendre.
+                stopSelf()
+                return START_NOT_STICKY
             }
         }
         return START_STICKY
@@ -116,24 +126,31 @@ class MiningService : Service() {
 
     private fun startSession() {
         if (session?.isActive == true) return
+        val errors = config.validate()
+        if (errors.isNotEmpty()) {
+            errors.forEach { MiningState.addLog("Refusé : $it") }
+            MiningState.status.value = "configuration invalide : ${errors.first()}"
+            MiningState.running.value = false
+            NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
         MiningState.reset()
         MiningState.running.value = true
         MiningState.pool.value = "${config.host}:${config.port}"
         MiningState.dutyEffective.value = config.dutyPercent
         startedAt = System.currentTimeMillis()
         sensors = AndroidSensors(this)
+        lastJob = null
+        extranonce2Counter = 0
 
-        if (config.worker.isBlank()) {
-            MiningState.addLog("Refusé : renseigne une adresse BTC en worker (adresse.nom)")
-            MiningState.status.value = "worker manquant"
-            MiningState.running.value = false
-            stopSelf()
-            return
-        }
         if (config.requireCharging && sensors?.isCharging() == false) {
             MiningState.addLog("Refusé : l'appareil n'est pas en charge")
             MiningState.status.value = "non branché"
             MiningState.running.value = false
+            NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
@@ -143,6 +160,7 @@ class MiningService : Service() {
             .also { it.acquire(6 * 60 * 60 * 1000L) }
 
         val m = Miner(HashEngine.MD, config.threads, config.dutyPercent)
+        m.setWorkRefresher { nextWork() }
         miner = m
         m.start(
             onShare = { share ->
@@ -174,17 +192,23 @@ class MiningService : Service() {
                 }
 
                 override fun onJob(job: StratumJob) {
+                    lastJob = job
+                    extranonce2Counter = 0
                     MiningState.jobId.value = job.jobId
-                    val xn2 = "0".repeat(extranonce2Size * 2)
-                    runCatching {
-                        miner?.updateWork(JobBuilder.build(job, extranonce1, xn2, shareDifficulty))
-                    }.onFailure { MiningState.addLog("job invalide: ${it.message}") }
+                    buildWork(job, xn2Hex())?.let { miner?.updateWork(it) }
                 }
 
                 override fun onDifficulty(difficulty: Double) {
+                    if (!difficulty.isFinite() || difficulty <= 0.0) {
+                        MiningState.addLog("difficulté invalide ignorée : $difficulty")
+                        return
+                    }
                     shareDifficulty = difficulty
                     MiningState.difficulty.value = difficulty
                     MiningState.addLog("difficulté pool = $difficulty")
+                    // Le pool peut changer la difficulté sans renvoyer de job (vardiff) :
+                    // sans reconstruction, les shares étaient testées contre l'ancienne cible.
+                    lastJob?.let { job -> buildWork(job, xn2Hex())?.let { miner?.updateWork(it) } }
                 }
 
                 override fun onShareResult(accepted: Boolean, error: String?) {
@@ -216,15 +240,46 @@ class MiningService : Service() {
                 MiningState.hashrate.value = (hashes - lastHashes).toDouble()
                 lastHashes = hashes
                 MiningState.uptimeMs.value = System.currentTimeMillis() - startedAt
-                applyGuards(m)
+                // applyGuards peut arrêter la session : ne pas reposter la notification
+                // « minage en cours » derrière un arrêt thermique ou batterie.
+                if (!applyGuards(m)) return@launch
                 updateNotification()
             }
         }
     }
 
-    /** Garde-fous : température, statut thermique, batterie. */
-    private fun applyGuards(m: Miner) {
-        val s = sensors ?: return
+    /** Extranonce2 courant, sur la largeur annoncée par le pool. */
+    private fun xn2Hex(): String {
+        val width = extranonce2Size * 2
+        return java.lang.Long.toHexString(extranonce2Counter).padStart(width, '0').takeLast(width)
+    }
+
+    private fun buildWork(job: StratumJob, xn2: String): MiningWork? =
+        runCatching { JobBuilder.build(job, extranonce1, xn2, shareDifficulty) }
+            .onFailure { MiningState.addLog("job invalide: ${it.message}") }
+            .getOrNull()
+
+    /**
+     * Travail suivant quand les 2^32 nonces du travail courant sont épuisés : même job,
+     * extranonce2 incrémenté. Sans cela le mineur refaisait indéfiniment le même espace.
+     */
+    private fun nextWork(): MiningWork? {
+        val job = lastJob ?: return null
+        val max = (1L shl (8 * extranonce2Size.coerceIn(1, 8))) - 1
+        if (extranonce2Counter >= max) {
+            MiningState.addLog("extranonce2 épuisé : attente d'un nouveau job")
+            return null
+        }
+        extranonce2Counter += 1
+        return buildWork(job, xn2Hex())
+    }
+
+    /**
+     * Garde-fous : température, statut thermique, batterie.
+     * @return false si la session a été arrêtée.
+     */
+    private fun applyGuards(m: Miner): Boolean {
+        val s = sensors ?: return true
         val temp = s.batteryTempC()
         val thermal = s.thermalStatus()
         val battery = s.batteryPercent()
@@ -235,22 +290,22 @@ class MiningService : Service() {
         if (temp != null && temp >= config.maxTempC + 3.0) {
             MiningState.addLog("ARRÊT : batterie à ${Format.temp(temp)} (limite ${Format.temp(config.maxTempC)})")
             stopSession("arrêt thermique")
-            return
+            return false
         }
         if (thermal >= 3) {
             MiningState.addLog("ARRÊT : statut thermique ${ThermalStatus.label(thermal)}")
             stopSession("arrêt thermique système")
-            return
+            return false
         }
         if (battery != null && battery <= config.minBatteryPercent) {
             MiningState.addLog("ARRÊT : batterie à $battery %")
             stopSession("batterie faible")
-            return
+            return false
         }
         if (config.requireCharging && !s.isCharging()) {
             MiningState.addLog("ARRÊT : appareil débranché")
             stopSession("débranché")
-            return
+            return false
         }
         val target = when {
             thermal == 2 || (temp != null && temp >= config.maxTempC) -> maxOf(10, MiningState.dutyEffective.value / 2)
@@ -261,6 +316,7 @@ class MiningService : Service() {
             m.setDuty(target)
             MiningState.addLog("charge réduite à $target % (temp ${Format.temp(temp)})")
         }
+        return true
     }
 
     private fun stopSession(reason: String) {
@@ -272,19 +328,33 @@ class MiningService : Service() {
         miner = null
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
-        MiningState.running.value = false
-        MiningState.status.value = reason
+        lastJob = null
+        // État final cohérent : plus de hashrate ni de job de la session terminée.
+        MiningState.finish(reason)
         MiningState.addLog("session terminée: $reason")
-        with(NotificationManagerCompatShim(this)) { cancel() }
+        NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
-        scope.cancel()
+        session?.cancel()
+        session = null
         client?.stop()
+        client = null
         miner?.stop()
+        miner = null
         wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        lastJob = null
+        // Le système peut tuer le service sans passer par stopSession : sans cet état final,
+        // l'UI restait bloquée sur « en cours » avec « Démarrer » désactivé.
+        if (MiningState.running.value) {
+            MiningState.finish("service arrêté")
+            MiningState.addLog("session terminée: service arrêté par le système")
+        }
+        NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
+        scope.cancel()
         super.onDestroy()
     }
 
@@ -293,6 +363,7 @@ class MiningService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(CHANNEL_ID) == null) {
             manager.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW)
+                    .apply { description = getString(R.string.notif_channel_desc) }
             )
         }
     }
@@ -319,18 +390,12 @@ class MiningService : Service() {
     }
 
     private fun updateNotification() {
+        // Ceinture et bretelles : ne jamais reposter une notification « en cours » après arrêt.
+        if (!MiningState.running.value) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val text = "hashrate ${Format.hashrate(MiningState.hashrate.value)} · " +
             "shares ${MiningState.sharesAccepted.value}/${MiningState.sharesRejected.value} · " +
             "charge ${MiningState.dutyEffective.value} % · ${Format.temp(MiningState.batteryTempC.value)}"
         manager.notify(NOTIFICATION_ID, buildNotification(text))
-    }
-
-    /** Petit shim pour annuler la notification sans dépendre de NotificationManagerCompat. */
-    private class NotificationManagerCompatShim(private val service: Service) {
-        fun cancel() {
-            val manager = service.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.cancel(NOTIFICATION_ID)
-        }
     }
 }

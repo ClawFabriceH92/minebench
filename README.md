@@ -21,7 +21,7 @@ Application Android qui réunit trois usages autour du Bitcoin :
 
 - nombre de threads (1 à tous les cœurs) ;
 - duty cycle : la boucle travaille par petits lots puis dort proportionnellement (10 % à 100 %) ;
-- arrêt automatique si la batterie dépasse la température limite (42 °C par défaut) ;
+- réduction automatique de la charge à la température limite (42 °C par défaut), arrêt automatique 3 °C au-dessus ;
 - arrêt automatique si le statut thermique système passe en sévère ;
 - arrêt si l'appareil est débranché ou sous le seuil de batterie (minage en charge uniquement par défaut).
 

@@ -1,5 +1,6 @@
 package com.trucdecomptable.minebench.core
 
+import java.math.BigDecimal
 import java.math.BigInteger
 
 /**
@@ -42,13 +43,24 @@ class Target(val bytes: ByteArray) {
             return Target(to32(v))
         }
 
-        /** difficulté (1 = diff1) -> cible = diff1 / difficulté. */
+        /**
+         * difficulté (1 = diff1) -> cible = diff1 / difficulté.
+         *
+         * Le calcul passe par BigDecimal : au-delà de 9,2e6, `difficulty * 1e12` dépasse
+         * Long.MAX_VALUE et l'ancien `toLong()` saturait, laissant la cible figée à
+         * celle de 9,2e6 (shares d/9,2e6 fois trop dures, refusées ou perdues).
+         */
         fun fromDifficulty(difficulty: Double): Target {
-            if (difficulty <= 0.0) return DIFF1
-            val scaled = BigInteger.valueOf((difficulty * 1_000_000_000_000.0).toLong())
-            val value = DIFF1.toBigInteger().multiply(BigInteger.valueOf(1_000_000_000_000L)).divide(scaled)
+            require(difficulty.isFinite() && difficulty > 0.0) {
+                "difficulté invalide: $difficulty"
+            }
+            val scaled = BigDecimal.valueOf(difficulty).multiply(TEN12)
+            val value = DIFF1.toBigInteger().multiply(TEN12.toBigInteger())
+                .divide(scaled.toBigInteger())
             return Target(to32(value))
         }
+
+        private val TEN12: BigDecimal = BigDecimal.valueOf(1_000_000_000_000L)
 
         private inline fun build(f: () -> ByteArray): Target = Target(f())
 

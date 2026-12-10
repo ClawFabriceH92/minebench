@@ -62,6 +62,9 @@ class StratumClient(
         running = false
         runCatching { socket?.close() }
         runCatching { readerThread?.join(2000) }
+        writer = null
+        socket = null
+        pendingShareIds.clear()
     }
 
     private fun loop() {
@@ -72,6 +75,10 @@ class StratumClient(
                 backoff = 5000L
             } catch (t: Throwable) {
                 if (!running) return
+                writer = null
+                socket = null
+                // Sans connexion, aucune réponse n'arrivera : ne pas accumuler d'attentes.
+                pendingShareIds.clear()
                 listener.onState("déconnecté (${t.message ?: t.javaClass.simpleName})")
                 listener.onLog("Erreur: ${t.message ?: t.javaClass.simpleName}")
                 runCatching { Thread.sleep(backoff) }
@@ -104,11 +111,18 @@ class StratumClient(
     }
 
     @Synchronized
-    private fun send(obj: JSONObject) {
-        val w = writer ?: return
-        w.write(obj.toString())
-        w.write("\n")
-        w.flush()
+    private fun send(obj: JSONObject): Boolean {
+        val w = writer ?: return false
+        return try {
+            w.write(obj.toString())
+            w.write("\n")
+            w.flush()
+            true
+        } catch (t: Throwable) {
+            // Écriture impossible : on ferme pour que la boucle lecteur reconnecte.
+            runCatching { socket?.close() }
+            false
+        }
     }
 
     private fun handle(line: String) {
@@ -171,14 +185,20 @@ class StratumClient(
     /** Soumet une share. Le nonce est envoyé en hexadécimal de sa valeur (format standard). */
     fun submit(jobId: String, xn2Hex: String, ntimeHex: String, nonce: Long) {
         val id = ids.getAndIncrement()
-        pendingShareIds[id] = jobId
         val nonceHex = String.format("%08x", nonce and 0xffffffffL)
-        send(
+        pendingShareIds[id] = jobId
+        val sent = send(
             JSONObject().put("id", id)
                 .put("method", "mining.submit")
                 .put("params", JSONArray().put(worker).put(jobId).put(xn2Hex).put(ntimeHex).put(nonceHex))
         )
-        listener.onLog("share soumise nonce=$nonceHex job=$jobId")
+        // Ne journaliser une soumission que si elle a réellement été écrite sur la socket.
+        if (sent) {
+            listener.onLog("share soumise nonce=$nonceHex job=$jobId")
+        } else {
+            pendingShareIds.remove(id)
+            listener.onLog("share non envoyée (pool déconnecté) nonce=$nonceHex job=$jobId")
+        }
     }
 
     companion object {

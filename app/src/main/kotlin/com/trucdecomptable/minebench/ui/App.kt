@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
@@ -384,18 +385,22 @@ private fun buildReport(results: List<PalierMeasure>, net: NetInfo, cores: Int):
 fun MiningScreen() {
     val context = LocalContext.current
     val cores = Runtime.getRuntime().availableProcessors()
-    var host by remember { mutableStateOf("solo.ckpool.org") }
-    var port by remember { mutableStateOf("3333") }
-    var worker by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("x") }
-    var threads by remember { mutableStateOf(2f) }
-    var duty by remember { mutableStateOf(50f) }
-    var maxTemp by remember { mutableStateOf(42f) }
-    var minBattery by remember { mutableStateOf(20f) }
-    var requireCharging by remember { mutableStateOf(true) }
+    // rememberSaveable : la configuration survit à une rotation, sinon l'écran réaffichait
+    // les valeurs par défaut alors que le service tournait avec d'autres.
+    var host by rememberSaveable { mutableStateOf("solo.ckpool.org") }
+    var port by rememberSaveable { mutableStateOf("3333") }
+    var worker by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("x") }
+    var threads by rememberSaveable { mutableStateOf(2f) }
+    var duty by rememberSaveable { mutableStateOf(50f) }
+    var maxTemp by rememberSaveable { mutableStateOf(42f) }
+    var minBattery by rememberSaveable { mutableStateOf(20f) }
+    var requireCharging by rememberSaveable { mutableStateOf(true) }
+    var formError by remember { mutableStateOf<String?>(null) }
 
     val running by MiningState.running.collectAsState()
     val status by MiningState.status.collectAsState()
+    val pool by MiningState.pool.collectAsState()
     val hashrate by MiningState.hashrate.collectAsState()
     val accepted by MiningState.sharesAccepted.collectAsState()
     val rejected by MiningState.sharesRejected.collectAsState()
@@ -437,7 +442,7 @@ fun MiningScreen() {
                     steps = maxOf(0, cores - 2))
                 Text("Charge CPU max : ${duty.toInt()} %")
                 Slider(value = duty, onValueChange = { duty = it }, valueRange = 10f..100f, steps = 8)
-                Text("Température d'arrêt : ${maxTemp.toInt()} °C")
+                Text("Température : réduction à ${maxTemp.toInt()} °C, arrêt à ${maxTemp.toInt() + 3} °C")
                 Slider(value = maxTemp, onValueChange = { maxTemp = it }, valueRange = 35f..50f, steps = 14)
                 Text("Batterie minimale : ${minBattery.toInt()} %")
                 Slider(value = minBattery, onValueChange = { minBattery = it }, valueRange = 5f..50f, steps = 8)
@@ -452,20 +457,22 @@ fun MiningScreen() {
             Button(
                 enabled = !running,
                 onClick = {
-                    MiningService.start(
-                        context,
-                        MiningConfig(
-                            host = host.trim(),
-                            port = port.trim().toIntOrNull() ?: 3333,
-                            worker = worker.trim(),
-                            password = password,
-                            threads = threads.toInt(),
-                            dutyPercent = duty.toInt(),
-                            maxTempC = maxTemp.toDouble(),
-                            minBatteryPercent = minBattery.toInt(),
-                            requireCharging = requireCharging
-                        )
+                    // Validation unique (mêmes règles que le service) : le port invalide
+                    // était remplacé en silence par 3333 et l'hôte vide n'était pas refusé.
+                    val cfg = MiningConfig(
+                        host = host.trim(),
+                        port = port.trim().toIntOrNull() ?: -1,
+                        worker = worker.trim(),
+                        password = password,
+                        threads = threads.toInt(),
+                        dutyPercent = duty.toInt(),
+                        maxTempC = maxTemp.toDouble(),
+                        minBatteryPercent = minBattery.toInt(),
+                        requireCharging = requireCharging
                     )
+                    val errors = cfg.validate()
+                    formError = errors.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+                    if (errors.isEmpty()) MiningService.start(context, cfg)
                 },
                 modifier = Modifier.weight(1f)
             ) { Text("Démarrer") }
@@ -475,11 +482,15 @@ fun MiningScreen() {
                 modifier = Modifier.weight(1f)
             ) { Text("Arrêter") }
         }
+        formError?.let { message ->
+            Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
 
         Card {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("Session", style = MaterialTheme.typography.titleMedium)
                 Text("État : $status")
+                if (pool.isNotBlank()) Text("Pool : $pool", style = MaterialTheme.typography.bodySmall)
                 Text("Hashrate : ${Format.hashrate(hashrate)}", fontFamily = FontFamily.Monospace)
                 Text("Shares : $accepted acceptées / $rejected refusées")
                 Text("Difficulté pool : $difficulty · job $jobId", style = MaterialTheme.typography.bodySmall)
