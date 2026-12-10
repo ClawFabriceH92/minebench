@@ -52,7 +52,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 7
-         = "1.1.4"
+         versionName = "1.1.4"
     }
 
     if (canSignRelease) {
