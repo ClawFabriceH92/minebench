@@ -49,4 +49,31 @@ class TargetTest {
             Hex.encode(Target.fromDifficulty(1.0).bytes)
         )
     }
+
+    @Test
+    fun une_difficulte_superieure_a_9_2_millions_ne_sature_pas() {
+        // Avant correctif, `difficulty * 1e12` dépassait Long.MAX_VALUE et la cible
+        // restait figée à celle de 9,223e6 (shares d/9,2e6 fois trop dures).
+        val target = Target.fromDifficulty(1.0e9)
+        val ratio = BigDecimal(Target.DIFF1.toBigInteger())
+            .divide(BigDecimal(target.toBigInteger()), MathContext(10))
+            .toDouble()
+        assertEquals("la cible doit valoir diff1 / 1e9", 1.0e9, ratio, 1.0e6)
+    }
+
+    @Test
+    fun la_cible_decroit_quand_la_difficulte_augmente() {
+        assertTrue(Target.fromDifficulty(2.0).toBigInteger() < Target.fromDifficulty(1.0).toBigInteger())
+        assertTrue(Target.fromDifficulty(1.0e12).toBigInteger() < Target.fromDifficulty(1.0e9).toBigInteger())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun une_difficulte_nulle_est_refusee() {
+        Target.fromDifficulty(0.0)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun une_difficulte_negative_est_refusee() {
+        Target.fromDifficulty(-1.0)
+    }
 }
