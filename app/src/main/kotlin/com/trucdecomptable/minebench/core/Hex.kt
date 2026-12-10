@@ -19,9 +19,22 @@ object Hex {
         require(clean.length % 2 == 0) { "hex de longueur impaire: ${clean.length}" }
         val out = ByteArray(clean.length / 2)
         for (i in out.indices) {
-            out[i] = ((Character.digit(clean[i * 2], 16) shl 4) or Character.digit(clean[i * 2 + 1], 16)).toByte()
+            val hi = digitAt(clean, i * 2)
+            val lo = digitAt(clean, i * 2 + 1)
+            out[i] = ((hi shl 4) or lo).toByte()
         }
         return out
+    }
+
+    /** Valide réellement le caractère : `Character.digit` renvoyait -1, décodé en 0xFF. */
+    private fun digitAt(s: String, index: Int): Int {
+        val c = s[index]
+        return when (c) {
+            in '0'..'9' -> c - '0'
+            in 'a'..'f' -> c - 'a' + 10
+            in 'A'..'F' -> c - 'A' + 10
+            else -> throw IllegalArgumentException("caractère hex invalide '$c' à la position $index")
+        }
     }
 
     fun reverse(b: ByteArray): ByteArray {
