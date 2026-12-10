@@ -1,4 +1,5 @@
 import java.io.File
+import java.nio.file.Files
 import java.util.Base64
 
 plugins {
@@ -7,10 +8,24 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+/** Keystore temporaire décodé depuis MINEBENCH_KEYSTORE_B64, supprimé après le build. */
+var ephemeralKeystore: File? = null
+
 fun releaseKeystore(): File? {
     System.getenv("MINEBENCH_KEYSTORE_B64")?.let { b64 ->
-        val tmp = File(System.getenv("RUNNER_TEMP") ?: "/tmp", "minebench-release.keystore")
+        val dir = File(System.getenv("RUNNER_TEMP") ?: System.getProperty("java.io.tmpdir"))
+        // Fichier créé en 600 : l'ancien /tmp/minebench-release.keystore était lisible par
+        // les autres utilisateurs locaux et n'était jamais supprimé.
+        val tmp = Files
+            .createTempFile(dir.toPath(), "minebench-release-", ".keystore")
+            .toFile()
+        tmp.setReadable(false, false)
+        tmp.setWritable(false, false)
+        tmp.setExecutable(false, false)
+        tmp.setReadable(true, true)
+        tmp.setWritable(true, true)
         tmp.writeBytes(Base64.getDecoder().decode(b64))
+        ephemeralKeystore = tmp
         return tmp
     }
     val candidates = listOf(
@@ -19,6 +34,14 @@ fun releaseKeystore(): File? {
     )
     return candidates.firstOrNull { it.exists() }
 }
+
+val keystoreFile = releaseKeystore()
+val keystorePassword = System.getenv("MINEBENCH_KEYSTORE_PASSWORD")
+val keyPassword = System.getenv("MINEBENCH_KEY_PASSWORD")
+val keyAliasEnv = System.getenv("MINEBENCH_KEY_ALIAS")
+val canSignRelease = keystoreFile != null &&
+    !keystorePassword.isNullOrBlank() &&
+    !keyPassword.isNullOrBlank()
 
 android {
     namespace = "com.trucdecomptable.minebench"
@@ -32,14 +55,15 @@ android {
         versionName = "1.1.3"
     }
 
-    val ks = releaseKeystore()
-    if (ks != null) {
+    if (canSignRelease) {
         signingConfigs {
             create("release") {
-                storeFile = ks
-                storePassword = System.getenv("MINEBENCH_KEYSTORE_PASSWORD") ?: "minebench2026"
-                keyAlias = System.getenv("MINEBENCH_KEY_ALIAS") ?: "minebench"
-                keyPassword = System.getenv("MINEBENCH_KEY_PASSWORD") ?: "minebench2026"
+                storeFile = keystoreFile
+                // Aucune valeur par défaut : les mots de passe venaient du dépôt et sont
+                // donc considérés comme exposés (rotation de keystore à faire).
+                storePassword = keystorePassword
+                keyAlias = keyAliasEnv?.takeIf { it.isNotBlank() } ?: "minebench"
+                keyPassword = keyPassword
             }
         }
     }
@@ -48,7 +72,7 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            ks?.let { signingConfig = signingConfigs.getByName("release") }
+            if (canSignRelease) signingConfig = signingConfigs.getByName("release")
         }
         debug {
             isMinifyEnabled = false
@@ -67,12 +91,40 @@ android {
         buildConfig = true
     }
     lint {
-        checkReleaseBuilds = false
+        // Le rapport lint doit au moins être produit avant publication.
+        checkReleaseBuilds = true
+        abortOnError = false
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
 }
+
+/**
+ * Échoue explicitement quand une APK release est demandée sans secrets : sans cela le
+ * build produisait une APK non signée (ou signée avec les anciens mots de passe en clair).
+ */
+val checkReleaseSecrets = tasks.register("checkReleaseSecrets") {
+    doLast {
+        if (!canSignRelease) {
+            throw GradleException(
+                "Signature release impossible : keystore ou variables MINEBENCH_KEYSTORE_PASSWORD / " +
+                    "MINEBENCH_KEY_PASSWORD manquants (aucun secret n'est stocké dans le dépôt)."
+            )
+        }
+    }
+}
+
+val cleanupReleaseKeystore = tasks.register("cleanupReleaseKeystore") {
+    doLast {
+        ephemeralKeystore?.let { if (it.exists()) it.delete() }
+    }
+}
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }
+    .configureEach {
+        dependsOn(checkReleaseSecrets)
+        finalizedBy(cleanupReleaseKeystore)
+    }
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.06.00"))
